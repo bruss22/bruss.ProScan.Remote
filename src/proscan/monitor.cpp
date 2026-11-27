@@ -36,11 +36,11 @@ void Monitor::configure(const Endpoint& home, const Endpoint& away) {
     endpoints_[0] = home;
     endpoints_[1] = away;
     const unsigned preferred = selection_ == ProfileSelection::Away ? 1 : 0;
-    profile_ = selection_ == ProfileSelection::Auto && !home.ssid[0] ? 1 : preferred;
+    profile_ = selection_ == ProfileSelection::Auto && !home.configured() && away.configured() ? 1 : preferred;
     wifiJoining_ = false;
     WiFi.disconnect();
     nextAttempt_ = millis();
-    state_ = endpoints_[profile_].ssid[0] ? LinkState::Wifi : LinkState::Setup;
+    state_ = endpoints_[profile_].configured() ? LinkState::Wifi : LinkState::Setup;
 }
 
 void Monitor::close() {
@@ -65,19 +65,19 @@ void Monitor::setAwayVpn(bool enabled) {
 
 void Monitor::selectProfile(ProfileSelection selection) {
     const unsigned target = selection == ProfileSelection::Away ? 1 : 0;
-    if (selection != ProfileSelection::Auto && !endpoints_[target].ssid[0]) return;
+    if (selection != ProfileSelection::Auto && !endpoints_[target].configured()) return;
     const bool leavingAwayLock = selection_ == ProfileSelection::Away && selection == ProfileSelection::Auto;
     selection_ = selection;
     if (selection == ProfileSelection::Auto) {
         nextHomeScan_ = millis();
-        if (leavingAwayLock && endpoints_[0].ssid[0]) {
+        if (leavingAwayLock && endpoints_[0].configured()) {
             close();
             joinProfile(0, millis());
             return;
         }
         if (state_ != LinkState::Setup) return;
-        const unsigned available = endpoints_[0].ssid[0] ? 0 : 1;
-        if (endpoints_[available].ssid[0]) joinProfile(available, millis());
+        const unsigned available = endpoints_[0].configured() ? 0 : 1;
+        if (endpoints_[available].configured()) joinProfile(available, millis());
     } else if (target != profile_ || state_ == LinkState::Setup) {
         close();
         joinProfile(target, millis());
@@ -105,7 +105,7 @@ void Monitor::joinProfile(unsigned profile, std::uint32_t now) {
 }
 
 bool Monitor::returnHome(std::uint32_t now) {
-    const bool preferHome = profile_ == 1 && selection_ == ProfileSelection::Auto && endpoints_[0].ssid[0];
+    const bool preferHome = profile_ == 1 && selection_ == ProfileSelection::Auto && endpoints_[0].configured();
     if (!homeScanPending_) {
         if (!preferHome) return false;
         if (static_cast<int32_t>(now - nextHomeScan_) >= 0) {
@@ -133,7 +133,7 @@ void Monitor::poll() {
     if (wifiStatus != WL_CONNECTED) {
         if (open_) close();
         const unsigned alternate = profile_ ^ 1;
-        const bool hasAlternate = selection_ == ProfileSelection::Auto && endpoints_[alternate].ssid[0] != '\0';
+        const bool hasAlternate = selection_ == ProfileSelection::Auto && endpoints_[alternate].configured();
         if (!wifiJoining_) {
             // After losing an established link, try the other profile first.
             joinProfile(state_ != LinkState::Wifi && hasAlternate ? alternate : profile_, now);
@@ -168,7 +168,6 @@ void Monitor::poll() {
     }
     if (!open_) {
         state_ = LinkState::Connecting;
-        if (!endpoints_[profile_].host[0]) return;
         if (static_cast<std::int32_t>(now - nextAttempt_) < 0) return;
 #if defined(PROSCAN_VPN_PROBE)
         if (profile_ == 1 && awayVpn_) {

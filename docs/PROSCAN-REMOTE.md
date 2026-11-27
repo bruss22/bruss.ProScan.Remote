@@ -19,9 +19,9 @@ The standard PlatformIO upload writes the individual images and preserves the NV
 ## Configure the device
 
 1. Complete the five-target calibration if the touchscreen prompts for it.
-2. Close any serial monitor using the CH340 port.
-3. Enter your network and ProScan settings via **Gear → Network**. For USB setup, run `python tools/proscan_setup.py --port COM5 --profile home` using Python with `pyserial` installed. To configure your travel hotspot, run the helper again with `--profile away`. The helper prompts for the server unless you pass `--server HOST:PORT`.
-4. Look for `Monitor mode` on the device. Saved settings are applied on boot and the client retries both Wi-Fi and ProScan connections automatically.
+2. A fresh device opens **Settings → Network**. Enter the Wi-Fi name, Wi-Fi password if required, and ProScan server and port under Home or Away. The client waits for the Wi-Fi name and ProScan endpoint before joining that network.
+3. For USB setup, close any serial monitor and run `python tools/proscan_setup.py --port COM5 --profile home` using Python with `pyserial` installed. To configure your travel hotspot, run the helper again with `--profile away`. The helper prompts for the server unless you pass `--server HOST:PORT`.
+4. Look for the green **P** dot. Saved settings are applied on boot and the client retries Wi-Fi and ProScan connections automatically.
 
 The board tries Home first and falls back to Away. While on Away it checks the last known Home channel every 12 seconds, defaulting to channel 36 before the first Home connection. The top bar shows SSID, ProScan and VPN status, and the active Home or Away profile. Existing single-profile settings are loaded as Home. To provision via the USB serial terminal at 115200 baud, send `profile home` or `profile away`, then `ssid NAME`, `password VALUE`, `server HOST:PORT` and `save`, each terminated by a newline. Use `profiles` to check each endpoint and whether Wi-Fi is configured. Use `calibrate` to reopen touchscreen calibration.
 

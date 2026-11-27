@@ -42,7 +42,11 @@ bool profileMenuOpen = false;
 enum class SettingsPage { Closed, Root, Network, Home, Away, Editor, Proposals };
 enum class EditField { Ssid, WifiPassword, Server, Gateway, VpnKey };
 SettingsPage settingsPage = SettingsPage::Closed;
+#if defined(PROSCAN_VPN_PROBE)
 bool awayVpnEnabled = true;
+#else
+constexpr bool awayVpnEnabled = false;
+#endif
 char vpnGateway[254] = PROSCAN_VPN_GATEWAY;
 SettingsPage editorParent = SettingsPage::Home;
 EditField editField = EditField::Ssid;
@@ -447,6 +451,10 @@ void drawSettings() {
     } else if (settingsPage == SettingsPage::Network) {
         settingsRow(63, "Home", profiles[0].ssid, true);
         settingsRow(95, "Away", profiles[1].ssid, true);
+        if (monitor.state() == LinkState::Setup) {
+            screen.setTextColor(secondary, background);
+            screen.drawString("Set Wi-Fi and ProScan to connect.", 13, 136, 2);
+        }
     } else if (settingsPage == SettingsPage::Proposals) {
         settingsRow(60, "IKE_SA_INIT", "Phase 1");
         settingsRow(89, "Encryption", "AES-128-GCM-16");
@@ -491,7 +499,7 @@ void drawSettings() {
         const auto& profile = profiles[settingsPage == SettingsPage::Home ? 0 : 1];
         settingsRow(61, "SSID", profile.ssid[0] ? profile.ssid : "Not configured", true);
         settingsRow(90, "Wi-Fi password", profile.password[0] ? "Configured" : "Open network", true);
-        settingsRow(119, "ProScan", String(profile.host) + ':' + profile.port, true);
+        settingsRow(119, "ProScan", profile.host[0] ? String(profile.host) + ':' + profile.port : String("Not configured"), true);
         if (settingsPage != SettingsPage::Away) return;
 #if defined(PROSCAN_VPN_PROBE)
         settingsRow(148, "VPN", awayVpnEnabled ? "Enabled" : "Disabled", true);
@@ -570,9 +578,10 @@ void handleSettingsTouch(float x, float y) {
     if (row == 0) beginEdit(EditField::Ssid, profile.ssid);
     else if (row == 1) beginEdit(EditField::WifiPassword);
     else if (row == 2) {
-        char endpoint[sizeof(profile.host) + 7];
-        snprintf(endpoint, sizeof(endpoint), "%s:%u", profile.host, static_cast<unsigned>(profile.port));
+        char endpoint[sizeof(profile.host) + 7]{};
+        if (profile.host[0]) snprintf(endpoint, sizeof(endpoint), "%s:%u", profile.host, static_cast<unsigned>(profile.port));
         beginEdit(EditField::Server, endpoint);
+        if (!profile.host[0]) editorError = "Enter server address and port, e.g. 192.168.1.10:5000";
     }
 #if defined(PROSCAN_VPN_PROBE)
     else if (settingsPage == SettingsPage::Away && row == 3) {
@@ -823,6 +832,7 @@ void setup() {
     WiFi.setAutoReconnect(false);
     monitor.configure(profiles[0], profiles[1]);
     monitor.setAwayVpn(awayVpnEnabled);
+    if (monitor.state() == LinkState::Setup) showSettings(SettingsPage::Network);
     Serial.println("bruss.ProScan.Remote ready. Type help for setup commands.");
 }
 

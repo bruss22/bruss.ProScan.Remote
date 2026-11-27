@@ -11,6 +11,8 @@ struct Endpoint {
     char password[65]{};
     char host[254]{};
     std::uint16_t port = 5000;
+
+    bool configured() const { return ssid[0] && host[0] && port; }
 };
 
 enum class LinkState { Setup, Wifi, Connecting, Monitor };
