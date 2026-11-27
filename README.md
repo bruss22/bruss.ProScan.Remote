@@ -1,3 +1,11 @@
+# bruss.ProScan.Remote
+
+**1.0 Beta 1** is a read-only ProScan RSOIP client for the RockBase NM-CYD-C5. It displays live SDS200 scanner data, decodes and plays monitor audio, and supports Home/Away profiles with an optional experimental IKEv2/IPsec tunnel on Away.
+
+See the [ProScan Remote build and setup guide](docs/PROSCAN-REMOTE.md) for both PlatformIO targets, touchscreen settings, and the beta VPN limitations.
+
+This project retains its SquachWatch-CYD hardware foundation, Git history, and GPL-3.0 license. The upstream README follows.
+
 # SquachWatch-CYD
 
 > Surveillance-device detector for the ESP32-2432S028R ("Cheap Yellow Display"), and a growing list of other ESP32 boards.
