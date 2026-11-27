@@ -5,6 +5,7 @@
 
 #include "audio.h"
 #include "monitor.h"
+#include "muted_skull.h"
 #include "profile_defaults.h"
 #include "touch_cal.h"
 #if defined(PROSCAN_VPN_PROBE)
@@ -20,11 +21,33 @@ namespace {
 using namespace proscan;
 
 constexpr uint8_t rotation = 1;
+constexpr int displayModeRowY = 95;
+constexpr int departmentY = 54;
+constexpr int scannerBandHeight = 64;
+constexpr int frequencyY = departmentY + 2 * scannerBandHeight;
+constexpr int levelsY = 200;
+constexpr int controlsX = 3;
+constexpr int controlsY = 209;
+constexpr int controlWidth = 79;
+constexpr int controlHeight = 31;
+constexpr int controlsPerRow = 4;
+constexpr int displayMenuX = 8;
+constexpr int displayMenuY = 89;
+constexpr int displayOptionWidth = 76;
+constexpr int displayOptionCount = 4;
+constexpr int displayOptionHeight = 54;
 constexpr uint16_t background = TFT_BLACK;
-constexpr uint16_t accent = 0x05FE;     // Bright cyan
-constexpr uint16_t secondary = 0x04B7;  // Muted cyan
-constexpr uint16_t separator = 0x022B;  // Dark cyan
 constexpr uint16_t receive = 0xFA89;    // Red
+
+struct Palette {
+    uint16_t accent;
+    uint16_t secondary;
+    uint16_t separator;
+};
+
+constexpr Palette nightPalette{0x05FE, 0x04B7, 0x022B};
+constexpr Palette dayPalette{TFT_WHITE, TFT_YELLOW, 0x9CF3};
+const Palette* palette = &nightPalette;
 
 TFT_eSPI screen;
 Preferences preferences;
@@ -39,6 +62,9 @@ bool mute = false;
 bool calibrated = false;
 bool controlsDirty = true;
 bool profileMenuOpen = false;
+bool displayMenuOpen = false;
+bool mutedSaverVisible = false;
+uint32_t mutedWakeUntil = 0;
 enum class SettingsPage { Closed, Root, Network, Home, Away, Editor, Proposals };
 enum class EditField { Ssid, WifiPassword, Server, Gateway, VpnKey };
 SettingsPage settingsPage = SettingsPage::Closed;
@@ -126,38 +152,38 @@ public:
 
     void draw(bool visible, bool force) {
         if (!visible) {
-            if (force) screen.fillRect(0, 32, 320, 159, background);
+            if (force) screen.fillRect(0, 32, 320, levelsY - 32, background);
             return;
         }
         if (force || strcmp(current.department, shown.department) != 0)
-            drawBand("DEPARTMENT", current.department, 56, false);
+            drawBand("DEPARTMENT", current.department, departmentY, false);
         if (force || strcmp(current.channel, shown.channel) != 0 || current.receiving != shown.receiving)
-            drawBand("CHANNEL", current.channel[0] ? current.channel : "Scanning...", 109, current.receiving);
+            drawBand("CHANNEL", current.channel[0] ? current.channel : "Scanning...", departmentY + scannerBandHeight, current.receiving);
 
         if (force || strcmp(current.mode, shown.mode) != 0 || strcmp(current.protocol, shown.protocol) != 0 ||
             strcmp(current.rssi, shown.rssi) != 0 || current.signal != shown.signal || current.receiving != shown.receiving) {
             screen.fillRect(0, 32, 320, 22, background);
-            screen.setTextColor(accent, background);
+            screen.setTextColor(palette->accent, background);
             screen.drawString(current.mode, 12, 37, 2);
             char status[20];
             snprintf(status, sizeof(status), "%s%s", current.receiving ? "RX " : "", current.protocol);
-            screen.setTextColor(current.receiving ? receive : accent, background);
+            screen.setTextColor(current.receiving ? receive : palette->accent, background);
             screen.drawString(status, 130, 37, 2);
-            screen.setTextColor(accent, background);
+            screen.setTextColor(palette->accent, background);
             char level[20]{};
             if (current.rssi[0]) snprintf(level, sizeof(level), "%s dBm", current.rssi);
             screen.drawRightString(level, 260, 37, 2);
             for (unsigned bar = 0; bar < 5; ++bar) {
                 const int height = 4 + bar * 2;
                 screen.fillRect(270 + bar * 8, 49 - height, 5, height,
-                                bar < current.signal ? accent : separator);
+                                bar < current.signal ? palette->accent : palette->separator);
             }
         }
         if (force || strcmp(current.id, shown.id) != 0 || strcmp(current.frequency, shown.frequency) != 0) {
-            screen.fillRect(0, 163, 320, 28, background);
-            screen.setTextColor(accent, background);
-            screen.drawString(current.frequency, 12, 166, 2);
-            screen.drawRightString(current.id, 308, 166, 2);
+            screen.fillRect(0, frequencyY, 320, levelsY - frequencyY, background);
+            screen.setTextColor(palette->accent, background);
+            screen.drawString(current.frequency, 12, frequencyY, 2);
+            screen.drawRightString(current.id, 308, frequencyY, 2);
         }
         shown = current;
     }
@@ -167,20 +193,52 @@ public:
 
 private:
     static void drawBand(const char* label, const char* value, int y, bool active) {
-        constexpr int height = 53;
-        screen.fillRect(8, y, 304, height, background);
-        screen.drawFastHLine(8, y, 304, separator);
-        if (active) screen.fillRect(8, y + 2, 2, height - 4, receive);
-        screen.setTextColor(active ? receive : secondary, background);
-        screen.drawString(label, 14, y + 2, 1);
-        screen.setTextColor(accent, background);
-        constexpr int font = 4;
+        constexpr int textLeft = 14;
+        constexpr int textWidth = 292;
+        constexpr int textTop = 12;
+        constexpr int textHeight = scannerBandHeight - textTop - 3;
+        screen.fillRect(8, y, 304, scannerBandHeight, background);
+        screen.drawFastHLine(8, y, 304, palette->separator);
+        if (active) screen.fillRect(8, y + 2, 2, scannerBandHeight - 4, receive);
+        screen.setTextColor(active ? receive : palette->secondary, background);
+        screen.drawString(label, textLeft, y + 2, 1);
+
+        constexpr const GFXfont* fonts[]{&FreeSansBold24pt7b, &FreeSansBold18pt7b, &FreeSansBold12pt7b};
+        for (const auto* font : fonts) {
+            int ascent = 0;
+            int descent = 0;
+            int advance = 0;
+            int left = 0;
+            int right = 0;
+            for (const char* ch = value; *ch; ++ch) {
+                const auto& glyph = font->glyph[*ch - font->first];
+                if (glyph.width) {
+                    ascent = max(ascent, -glyph.yOffset);
+                    descent = max(descent, glyph.yOffset + glyph.height);
+                    left = min(left, advance + glyph.xOffset);
+                    right = max(right, advance + glyph.xOffset + glyph.width);
+                }
+                advance += glyph.xAdvance;
+            }
+            const int height = ascent + descent;
+            if (right - left > textWidth || height > textHeight) continue;
+            screen.setFreeFont(font);
+            screen.setTextColor(palette->accent);
+            screen.setTextDatum(L_BASELINE);
+            screen.drawString(value, textLeft - left, y + textTop + (textHeight - height) / 2 + ascent);
+            screen.setTextDatum(TL_DATUM);
+            screen.setFreeFont();
+            return;
+        }
+
+        constexpr int font = 2;
         String text(value);
-        if (screen.textWidth(text, font) > 290) {
-            while (text.length() && screen.textWidth(text + "...", font) > 290) text.remove(text.length() - 1);
+        if (screen.textWidth(text, font) > textWidth) {
+            while (text.length() && screen.textWidth(text + "...", font) > textWidth) text.remove(text.length() - 1);
             text += "...";
         }
-        screen.drawString(text, 14, y + 11, font);
+        screen.setTextColor(palette->accent, background);
+        screen.drawString(text, textLeft, y + textTop + (textHeight - screen.fontHeight(font)) / 2, font);
     }
 
     ScannerDisplay current;
@@ -203,7 +261,7 @@ bool readTouch(int16_t& x, int16_t& y) {
 void calibrate() {
     TouchFit::Fit fit{};
     if (TouchCal::runInteractive(screen, readTouch, rotation, calibrated ? &touchFit : nullptr,
-                                700, background, accent, secondary, fit) == TouchCal::Outcome::SAVED) {
+                                700, background, palette->accent, palette->secondary, fit) == TouchCal::Outcome::SAVED) {
         TouchCal::saveFit(fit);
         touchFit = fit;
         calibrated = true;
@@ -214,17 +272,17 @@ void calibrate() {
 
 void drawControls(LinkState state) {
     screen.fillRect(0, 0, 320, 32, background);
-    screen.drawFastHLine(0, 31, 320, separator);
-    screen.drawFastVLine(70, 4, 23, separator);
-    screen.drawFastVLine(263, 4, 23, separator);
-    screen.setTextColor(accent, background);
-    screen.drawRoundRect(8, 3, 48, 25, 3, separator);
+    screen.drawFastHLine(0, 31, 320, palette->separator);
+    screen.drawFastVLine(70, 4, 23, palette->separator);
+    screen.drawFastVLine(263, 4, 23, palette->separator);
+    screen.setTextColor(palette->accent, background);
+    screen.drawRoundRect(8, 3, 48, 25, 3, palette->separator);
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            if (x || y) screen.fillRect(31 + x * 6, 14 + y * 6, 3, 3, accent);
+            if (x || y) screen.fillRect(31 + x * 6, 14 + y * 6, 3, 3, palette->accent);
         }
     }
-    screen.fillCircle(32, 15, 7, accent);
+    screen.fillCircle(32, 15, 7, palette->accent);
     screen.fillCircle(32, 15, 3, background);
     const bool wifiConnected = state == LinkState::Connecting || state == LinkState::Monitor;
     const bool proscanConnected = state == LinkState::Monitor;
@@ -248,34 +306,82 @@ void drawControls(LinkState state) {
     constexpr bool vpnConnected = false;
 #endif
     screen.fillCircle(254, 15, 3, vpnConnected ? TFT_GREEN : receive);
-    screen.drawRoundRect(267, 3, 49, 25, 3, separator);
+    screen.drawRoundRect(267, 3, 49, 25, 3, palette->separator);
     screen.drawCentreString(monitor.profile() == 0 ? "Home" : "Away", 291, 8, 2);
-    screen.fillRect(0, 191, 320, 10, background);
-    screen.setTextColor(accent, background);
+    screen.fillRect(0, levelsY, 320, controlsY - levelsY, background);
+    screen.setTextColor(palette->accent, background);
     char levels[48];
     snprintf(levels, sizeof(levels), "Volume %u%%   Brightness %u%%", mute ? 0u : volume,
              static_cast<unsigned>(brightness) * 100 / 255);
-    screen.drawString(levels, 12, 191, 1);
-    constexpr int width = 63;
-    const char* labels[] = {"VOL -", "VOL +", mute ? "UNMUTE" : "MUTE", "DIM", "BRIGHT"};
-    for (int i = 0; i < 5; ++i) {
-        const bool mutedButton = i == 2 && mute;
-        const uint16_t fill = mutedButton ? receive : accent;
-        const int left = 3 + i * width;
-        screen.fillRoundRect(left, 201, width - 4, 34, 4, fill);
+    screen.drawString(levels, 12, levelsY, 1);
+    const char* labels[] = {"VOL -", mute ? "UNMUTE" : "MUTE", "VOL +", "Display"};
+    for (int i = 0; i < controlsPerRow; ++i) {
+        const uint16_t fill = i == 1 && mute ? receive : palette->accent;
+        const int left = controlsX + i * controlWidth;
+        screen.fillRoundRect(left, controlsY, controlWidth - 4, controlHeight - 2, 4, fill);
         screen.setTextColor(background, fill);
-        screen.drawCentreString(labels[i], 2 + i * width + width / 2, 211, 2);
+        screen.drawCentreString(labels[i], left + (controlWidth - 4) / 2, controlsY + 7, 2);
     }
 }
 
-void drawMutedView() {
-    constexpr int x = 160, y = 111;
-    constexpr uint16_t gold = 0xDD45;
-    screen.fillRect(0, 32, 320, 159, background);
-    screen.fillRect(x - 82, y - 23, 165, 47, gold);
-    screen.fillRect(x - 47, y - 43, 95, 87, gold);
-    screen.fillTriangle(x - 82, y - 23, x - 112, y + 23, x - 82, y + 23, gold);
-    screen.fillTriangle(x + 82, y + 23, x + 112, y - 23, x + 82, y - 23, gold);
+void drawDisplayMenu() {
+    screen.fillRect(0, 32, 320, levelsY - 32, background);
+    constexpr const char* labels[] = {"Day", "Night", "Dim", "Bright"};
+    for (int i = 0; i < displayOptionCount; ++i) {
+        const int left = displayMenuX + i * displayOptionWidth + 3;
+        const int top = displayMenuY + 3;
+        const bool selected = i == (palette == &dayPalette ? 0 : 1);
+        const uint16_t fill = selected ? palette->secondary : palette->accent;
+        screen.fillRoundRect(left, top, displayOptionWidth - 6, displayOptionHeight - 6, 5, fill);
+        screen.setTextColor(background, fill);
+        screen.drawCentreString(labels[i], left + (displayOptionWidth - 6) / 2, top + 11, 4);
+    }
+}
+
+void drawMutedLogo(int x, int y) {
+    uint16_t pixels[mutedSkullWidth];
+    int col = 0;
+    int row = 0;
+    const bool swap = screen.getSwapBytes();
+    screen.setSwapBytes(true);
+    screen.startWrite();
+    for (size_t run = 0; run < sizeof(mutedSkullRuns); run += 2) {
+        const uint8_t shade = mutedSkullRuns[run + 1];
+        const uint16_t color = screen.color565(shade, shade, shade);
+        for (unsigned count = 0; count < mutedSkullRuns[run]; ++count) {
+            pixels[col++] = color;
+            if (col == mutedSkullWidth) {
+                screen.pushImage(x, y + row++, mutedSkullWidth, 1, pixels);
+                col = 0;
+            }
+        }
+    }
+    screen.endWrite();
+    screen.setSwapBytes(swap);
+}
+
+void animateMutedSaver(uint32_t now, bool entering) {
+    constexpr int maxX = 320 - mutedSkullWidth;
+    constexpr int maxY = 240 - mutedSkullHeight;
+    static int x = maxX / 2, y = maxY / 2;
+    static int dx = 3, dy = 2;
+    static uint32_t lastFrame = 0;
+    if (entering) {
+        screen.fillScreen(background);
+    } else {
+        if (now - lastFrame < 50) return;
+        const int oldX = x, oldY = y;
+        x = constrain(x + dx, 0, maxX);
+        y = constrain(y + dy, 0, maxY);
+        if (x == 0 || x == maxX) dx = -dx;
+        if (y == 0 || y == maxY) dy = -dy;
+        if (x > oldX) screen.fillRect(oldX, oldY, x - oldX, mutedSkullHeight, background);
+        if (x < oldX) screen.fillRect(x + mutedSkullWidth, oldY, oldX - x, mutedSkullHeight, background);
+        if (y > oldY) screen.fillRect(oldX, oldY, mutedSkullWidth, y - oldY, background);
+        if (y < oldY) screen.fillRect(oldX, y + mutedSkullHeight, mutedSkullWidth, oldY - y, background);
+    }
+    lastFrame = now;
+    drawMutedLogo(x, y);
 }
 
 constexpr int profileMenuX = 16;
@@ -284,18 +390,18 @@ constexpr int profileButtonY = 114;
 constexpr int profileButtonWidth = 96;
 
 void drawProfileMenu() {
-    screen.fillRect(0, 32, 320, 159, background);
-    screen.drawRoundRect(profileMenuX, profileMenuY, 288, 92, 5, separator);
-    screen.setTextColor(accent, background);
+    screen.fillRect(0, 32, 320, levelsY - 32, background);
+    screen.drawRoundRect(profileMenuX, profileMenuY, 288, 92, 5, palette->separator);
+    screen.setTextColor(palette->accent, background);
     screen.drawCentreString("Network profile", 160, 78, 2);
     constexpr const char* labels[]{"Auto", "Home", "Away"};
     for (unsigned i = 0; i < 3; ++i) {
         const int left = profileMenuX + i * profileButtonWidth;
         const bool selected = static_cast<unsigned>(monitor.selection()) == i;
-        const uint16_t fill = selected ? accent : background;
+        const uint16_t fill = selected ? palette->accent : background;
         screen.fillRoundRect(left + 5, profileButtonY, profileButtonWidth - 10, 30, 4, fill);
-        screen.drawRoundRect(left + 5, profileButtonY, profileButtonWidth - 10, 30, 4, accent);
-        screen.setTextColor(selected ? background : accent, fill);
+        screen.drawRoundRect(left + 5, profileButtonY, profileButtonWidth - 10, 30, 4, palette->accent);
+        screen.setTextColor(selected ? background : palette->accent, fill);
         screen.drawCentreString(labels[i], left + profileButtonWidth / 2, profileButtonY + 7, 2);
     }
 }
@@ -318,6 +424,17 @@ bool validHost(std::string_view host) {
     return labelLength && previous != '-';
 }
 
+void setDisplayMode(bool dayMode) {
+    const auto* next = dayMode ? &dayPalette : &nightPalette;
+    if (palette == next) return;
+    if (preferences.putBool("day_mode", dayMode) == 1) {
+        palette = next;
+        controlsDirty = true;
+    } else {
+        Serial.println("Display mode could not be saved");
+    }
+}
+
 void showSettings(SettingsPage page) {
     settingsPage = page;
     screen.fillRect(0, 32, 320, 208, background);
@@ -325,8 +442,8 @@ void showSettings(SettingsPage page) {
 }
 
 void settingsRow(int y, const char* label, String value, bool selectable = false) {
-    screen.drawFastHLine(12, y + 28, 296, separator);
-    screen.setTextColor(accent, background);
+    screen.drawFastHLine(12, y + 28, 296, palette->separator);
+    screen.setTextColor(palette->accent, background);
     screen.drawString(label, 13, y + 6, 2);
     if (selectable) screen.drawRightString(">", 306, y + 6, 2);
     const int right = selectable ? 289 : 306;
@@ -335,7 +452,7 @@ void settingsRow(int y, const char* label, String value, bool selectable = false
         while (value.length() && screen.textWidth(value + "...", 2) > width) value.remove(value.length() - 1);
         value += "...";
     }
-    screen.setTextColor(secondary, background);
+    screen.setTextColor(palette->secondary, background);
     screen.drawRightString(value, right, y + 6, 2);
 }
 
@@ -429,17 +546,19 @@ void drawSettings() {
         settingsPage == SettingsPage::Network ? "Network" : settingsPage == SettingsPage::Home ? "Home network" :
         settingsPage == SettingsPage::Away ? "Away network" : settingsPage == SettingsPage::Proposals ? "VPN proposals" :
         editorTitles[static_cast<unsigned>(editField)];
-    screen.setTextColor(accent, background);
+    screen.setTextColor(palette->accent, background);
     screen.drawString("< Back", 12, 37, 2);
     screen.drawCentreString(title, settingsPage == SettingsPage::Away ? 151 : 174, 37, 2);
-    screen.drawFastHLine(12, 57, 296, separator);
+    screen.drawFastHLine(12, 57, 296, palette->separator);
     if (settingsPage == SettingsPage::Root) {
         settingsRow(63, "Network", "", true);
+        settingsRow(displayModeRowY, "Display mode",
+                    palette == &dayPalette ? "Day (tap to switch)" : "Night (tap to switch)");
     } else if (settingsPage == SettingsPage::Network) {
         settingsRow(63, "Home", profiles[0].ssid, true);
         settingsRow(95, "Away", profiles[1].ssid, true);
         if (monitor.state() == LinkState::Setup) {
-            screen.setTextColor(secondary, background);
+            screen.setTextColor(palette->secondary, background);
             screen.drawString("Set Wi-Fi and ProScan to connect.", 13, 136, 2);
         }
     } else if (settingsPage == SettingsPage::Proposals) {
@@ -467,19 +586,19 @@ void drawSettings() {
             for (int col = 0; keys[col]; ++col) {
                 const int x = 10 + col * 30;
                 const int y = 94 + row * 27;
-                screen.drawRoundRect(x, y, 28, 25, 3, separator);
+                screen.drawRoundRect(x, y, 28, 25, 3, palette->separator);
                 const char key = keys[col];
                 const char label[]{keyboardMode == 1 && key >= 'a' && key <= 'z' ? char(key - 'a' + 'A') : key, '\0'};
-                screen.setTextColor(accent, background);
+                screen.setTextColor(palette->accent, background);
                 screen.drawCentreString(label, x + 14, y + 4, 2);
             }
         }
         const char* buttons[]{keyboardMode == 0 ? "ABC" : keyboardMode == 1 ? "!#?" : "abc", "Space", "Delete", "Save"};
         for (int i = 0; i < 4; ++i) {
             const int left = 10 + i * 75;
-            if (i == 3) screen.fillRoundRect(left, 202, 72, 30, 3, accent);
-            else screen.drawRoundRect(left, 202, 72, 30, 3, separator);
-            screen.setTextColor(i == 3 ? background : accent, i == 3 ? accent : background);
+            if (i == 3) screen.fillRoundRect(left, 202, 72, 30, 3, palette->accent);
+            else screen.drawRoundRect(left, 202, 72, 30, 3, palette->separator);
+            screen.setTextColor(i == 3 ? background : palette->accent, i == 3 ? palette->accent : background);
             screen.drawCentreString(buttons[i], left + 36, 209, 2);
         }
     } else {
@@ -491,8 +610,8 @@ void drawSettings() {
 #if defined(PROSCAN_VPN_PROBE)
         settingsRow(148, "VPN", awayVpnEnabled ? "Enabled" : "Disabled", true);
         if (awayVpnEnabled) {
-            screen.drawRoundRect(225, 34, 83, 21, 3, separator);
-            screen.setTextColor(accent, background);
+            screen.drawRoundRect(225, 34, 83, 21, 3, palette->separator);
+            screen.setTextColor(palette->accent, background);
             screen.drawCentreString("Proposals", 266, 36, 2);
             settingsRow(177, "Gateway", vpnGateway, true);
             settingsRow(206, "IKEv2 shared key", vpnKeyConfigured() ? "Configured" : "Not configured", true);
@@ -552,7 +671,11 @@ void handleSettingsTouch(float x, float y) {
         return;
     }
     if (settingsPage == SettingsPage::Root) {
-        if (y >= 63 && y < 92) showSettings(SettingsPage::Network);
+        if (y >= 63 && y < 92) {
+            showSettings(SettingsPage::Network);
+        } else if (x >= 12 && x < 308 && y >= displayModeRowY && y < displayModeRowY + 29) {
+            setDisplayMode(palette == &nightPalette);
+        }
         return;
     }
     if (settingsPage == SettingsPage::Network) {
@@ -602,6 +725,13 @@ void pollTouch() {
     }
     if (pressed) return;
     pressed = true;
+    if (mute) {
+        mutedWakeUntil = millis() + 6000;
+        if (mutedSaverVisible) {
+            controlsDirty = true;
+            return;
+        }
+    }
     float x, y;
     TouchFit::toScreen(touchFit, a, b, rotation, x, y);
     if (settingsPage != SettingsPage::Closed) {
@@ -615,8 +745,28 @@ void pollTouch() {
             monitor.selectProfile(static_cast<ProfileSelection>(item));
         }
         profileMenuOpen = false;
-        screen.fillRect(0, 32, 320, 159, background);
+        screen.fillRect(0, 32, 320, levelsY - 32, background);
         controlsDirty = true;
+        return;
+    }
+    if (displayMenuOpen) {
+        if (x >= displayMenuX && x < displayMenuX + displayOptionCount * displayOptionWidth &&
+            y >= displayMenuY && y < displayMenuY + displayOptionHeight) {
+            const int option = (static_cast<int>(x) - displayMenuX) / displayOptionWidth;
+            if (option < 2) {
+                setDisplayMode(option == 0);
+            } else {
+                const int step = option == 2 ? -25 : 25;
+                brightness = constrain(brightness + step, 20, 255);
+                ledcWrite(TFT_BL, brightness);
+                preferences.putUChar("brightness", brightness);
+                controlsDirty = true;
+            }
+        } else {
+            displayMenuOpen = false;
+            screen.fillRect(0, 32, 320, levelsY - 32, background);
+            controlsDirty = true;
+        }
         return;
     }
     if (x >= 263 && x < 320 && y >= 0 && y < 32) {
@@ -628,21 +778,19 @@ void pollTouch() {
         showSettings(SettingsPage::Root);
         return;
     }
-    if (y < 201 || y >= 235 || x < 3 || x >= 318) return;
-    switch ((static_cast<int>(x) - 3) / 63) {
+    if (x < controlsX || x >= controlsX + controlsPerRow * controlWidth ||
+        y < controlsY || y >= controlsY + controlHeight) return;
+    const int column = (static_cast<int>(x) - controlsX) / controlWidth;
+    switch (column) {
         case 0: volume = max(0, volume - 10); preferences.putUChar("volume", volume); break;
-        case 1: volume = min(100, volume + 10); preferences.putUChar("volume", volume); break;
-        case 2:
+        case 1:
             mute = !mute;
+            mutedWakeUntil = 0;
             preferences.putBool("mute", mute);
-            screen.fillRect(0, 32, 320, 159, background);
+            screen.fillRect(0, 32, 320, levelsY - 32, background);
             break;
-        case 3: brightness = max(20, brightness - 25); break;
-        case 4: brightness = min(255, brightness + 25); break;
-    }
-    if (x >= 192) {
-        ledcWrite(TFT_BL, brightness);
-        preferences.putUChar("brightness", brightness);
+        case 2: volume = min(100, volume + 10); preferences.putUChar("volume", volume); break;
+        case 3: displayMenuOpen = true; break;
     }
     controlsDirty = true;
 }
@@ -802,6 +950,7 @@ void setup() {
     }
     mbedtls_platform_zeroize(savedPad, sizeof(savedPad));
 #endif
+    palette = preferences.getBool("day_mode", false) ? &dayPalette : &nightPalette;
     brightness = preferences.getUChar("brightness", brightness);
     volume = preferences.getUChar("volume", volume);
     mute = preferences.getBool("mute", mute);
@@ -854,16 +1003,28 @@ void loop() {
         }
     }
     speaker.poll(volume, mute);
-    if (redraw) drawControls(state);
-    if (settingsPage != SettingsPage::Closed) {
-        if (redraw) drawSettings();
-    } else if (profileMenuOpen) {
-        if (redraw) drawProfileMenu();
-    } else if (mute) {
-        if (redraw) drawMutedView();
+    const uint32_t now = millis();
+    const bool showSaver = mute && settingsPage == SettingsPage::Closed && !profileMenuOpen && !displayMenuOpen &&
+        (mutedWakeUntil == 0 || static_cast<int32_t>(now - mutedWakeUntil) >= 0);
+    if (showSaver) {
+        animateMutedSaver(now, !mutedSaverVisible);
     } else {
-        feed.draw(state == LinkState::Monitor, redraw);
+        if (mutedSaverVisible) {
+            screen.fillScreen(background);
+            redraw = true;
+        }
+        if (redraw) drawControls(state);
+        if (settingsPage != SettingsPage::Closed) {
+            if (redraw) drawSettings();
+        } else if (profileMenuOpen) {
+            if (redraw) drawProfileMenu();
+        } else if (displayMenuOpen) {
+            if (redraw) drawDisplayMenu();
+        } else {
+            feed.draw(!mute && state == LinkState::Monitor, redraw);
+        }
     }
+    mutedSaverVisible = showSaver;
     controlsDirty = false;
     previous = state;
     delay(2);

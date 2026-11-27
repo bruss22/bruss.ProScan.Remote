@@ -1,8 +1,8 @@
 # bruss.ProScan.Remote
 
-**1.0 Beta 1** is a read-only ProScan RSOIP client for the RockBase NM-CYD-C5. It displays live SDS200 scanner data, decodes and plays monitor audio, and supports Home/Away profiles with an optional experimental IKEv2/IPsec tunnel on Away.
+**1.0.0** is a read-only ProScan RSOIP client for the RockBase NM-CYD-C5. It displays live SDS200 scanner data, decodes and plays monitor audio, and supports Home/Away profiles with an optional experimental IKEv2/IPsec tunnel on Away.
 
-See the [ProScan Remote build and setup guide](docs/PROSCAN-REMOTE.md) for both PlatformIO targets, touchscreen settings, and the beta VPN limitations.
+See the [ProScan Remote build and setup guide](docs/PROSCAN-REMOTE.md) for both PlatformIO targets, touchscreen settings, and the experimental Away VPN limitations.
 
 This project retains its SquachWatch-CYD hardware foundation, Git history, and GPL-3.0 license. The upstream README follows.
 

@@ -1,6 +1,6 @@
 # bruss.ProScan.Remote
 
-Version **1.0 Beta 1** connects a RockBase NM-CYD-C5 to a ProScan 24.15 RSOIP server for an SDS200. It sends the Monitor Mode greeting and displays department, channel, receive state, signal, frequency, and talkgroup from `PS30`. The touchscreen buttons adjust the client’s speaker and backlight.
+Version **1.0.0** connects a RockBase NM-CYD-C5 to a ProScan 24.15 RSOIP server for an SDS200. It sends the Monitor Mode greeting and displays department, channel, receive state, signal, frequency, and talkgroup from `PS30`. The bottom row has volume down, mute, volume up, and Display. Tap Display to open Day, Night, Dim, and Bright. Day uses white text and yellow highlights on black. Night uses cyan on black. The device saves display mode and brightness across restarts. Department and channel names use the largest bold size that fits.
 
 ## Build and upload
 
@@ -12,7 +12,7 @@ pio run -e proscan-remote
 pio run -e proscan-remote -t upload --upload-port COM5
 ```
 
-Use `proscan-vpn-probe` in both commands for the beta with Away VPN support.
+Use `proscan-vpn-probe` in both commands for the build with experimental Away VPN support.
 
 The standard PlatformIO upload writes the individual images and preserves the NVS region. The target inherits the NM-CYD-C5 board, partition table, Arduino variant and TFT_eSPI C5 port. It builds the ProScan client and the upstream touch calibration module. Touch and display share the TFT_eSPI SPI bus. Audio uses I2S PDM with DMA on GPIO26 to feed the board’s filtered speaker amplifier input.
 
