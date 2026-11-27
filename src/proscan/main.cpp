@@ -80,7 +80,6 @@ void copyLabel(char* dest, size_t capacity, std::string_view text) {
 }
 
 struct ScannerDisplay {
-    char system[80]{};
     char department[80]{};
     char channel[80]{};
     char mode[24]{};
@@ -108,7 +107,6 @@ public:
         const auto get = [&](std::string_view tag, std::string_view key) {
             return scannerAttribute(update.xml, tag, key);
         };
-        copyLabel(current.system, sizeof(current.system), get("System", "Name"));
         copyLabel(current.department, sizeof(current.department), get("Department", "Name"));
         auto channel = get("TGID", "Name");
         if (channel.empty()) channel = get("Channel", "Name");
@@ -131,12 +129,10 @@ public:
             if (force) screen.fillRect(0, 32, 320, 159, background);
             return;
         }
-        if (force || strcmp(current.system, shown.system) != 0)
-            drawBand("SYSTEM", current.system, 56, false);
         if (force || strcmp(current.department, shown.department) != 0)
-            drawBand("DEPARTMENT", current.department, 88, false);
+            drawBand("DEPARTMENT", current.department, 56, false);
         if (force || strcmp(current.channel, shown.channel) != 0 || current.receiving != shown.receiving)
-            drawBand("CHANNEL", current.channel[0] ? current.channel : "Scanning...", 120, current.receiving);
+            drawBand("CHANNEL", current.channel[0] ? current.channel : "Scanning...", 109, current.receiving);
 
         if (force || strcmp(current.mode, shown.mode) != 0 || strcmp(current.protocol, shown.protocol) != 0 ||
             strcmp(current.rssi, shown.rssi) != 0 || current.signal != shown.signal || current.receiving != shown.receiving) {
@@ -171,41 +167,20 @@ public:
 
 private:
     static void drawBand(const char* label, const char* value, int y, bool active) {
-        const int height = y == 120 ? 41 : 30;
+        constexpr int height = 53;
         screen.fillRect(8, y, 304, height, background);
         screen.drawFastHLine(8, y, 304, separator);
         if (active) screen.fillRect(8, y + 2, 2, height - 4, receive);
         screen.setTextColor(active ? receive : secondary, background);
         screen.drawString(label, 14, y + 2, 1);
         screen.setTextColor(accent, background);
-        constexpr int font = 2;
+        constexpr int font = 4;
         String text(value);
         if (screen.textWidth(text, font) > 290) {
             while (text.length() && screen.textWidth(text + "...", font) > 290) text.remove(text.length() - 1);
             text += "...";
         }
-        if (y == 120 && drawChannelText(text, 14, y + 11, font)) return;
         screen.drawString(text, 14, y + 11, font);
-    }
-
-    static bool drawChannelText(const String& text, int x, int y, int font) {
-        constexpr int sourceHeight = 16;
-        constexpr int height = 20;
-        constexpr int maxWidth = 290;
-        static TFT_eSprite raster(&screen);
-        if (!raster.created() && !raster.createSprite(maxWidth, sourceHeight)) return false;
-        const int width = screen.textWidth(text, font);
-        if (width <= 0) return true;
-        raster.fillSprite(background);
-        raster.setTextColor(accent, background);
-        raster.drawString(text, 0, 0, font);
-        screen.startWrite();
-        for (int row = 0; row < height; ++row) {
-            const int sourceRow = ((2 * row + 1) * sourceHeight) / (2 * height);
-            raster.pushSprite(x, y + row, 0, sourceRow, width, 1);
-        }
-        screen.endWrite();
-        return true;
     }
 
     ScannerDisplay current;

@@ -1,6 +1,6 @@
 # bruss.ProScan.Remote
 
-Version **1.0 Beta 1** connects a RockBase NM-CYD-C5 to a ProScan 24.15 RSOIP server for an SDS200. It sends the Monitor Mode greeting and displays system, department, channel, receive state, signal, frequency, and talkgroup from `PS30`. The touchscreen buttons adjust the client’s speaker and backlight.
+Version **1.0 Beta 1** connects a RockBase NM-CYD-C5 to a ProScan 24.15 RSOIP server for an SDS200. It sends the Monitor Mode greeting and displays department, channel, receive state, signal, frequency, and talkgroup from `PS30`. The touchscreen buttons adjust the client’s speaker and backlight.
 
 ## Build and upload
 
