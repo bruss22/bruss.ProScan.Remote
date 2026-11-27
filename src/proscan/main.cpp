@@ -284,11 +284,23 @@ void drawControls(LinkState state) {
     constexpr int width = 63;
     const char* labels[] = {"VOL -", "VOL +", mute ? "UNMUTE" : "MUTE", "DIM", "BRIGHT"};
     for (int i = 0; i < 5; ++i) {
-        const uint16_t fill = i == 2 && mute ? receive : accent;
-        screen.fillRoundRect(3 + i * width, 201, width - 4, 34, 4, fill);
+        const bool mutedButton = i == 2 && mute;
+        const uint16_t fill = mutedButton ? receive : accent;
+        const int left = 3 + i * width;
+        screen.fillRoundRect(left, 201, width - 4, 34, 4, fill);
         screen.setTextColor(background, fill);
         screen.drawCentreString(labels[i], 2 + i * width + width / 2, 211, 2);
     }
+}
+
+void drawMutedView() {
+    constexpr int x = 160, y = 111;
+    constexpr uint16_t gold = 0xDD45;
+    screen.fillRect(0, 32, 320, 159, background);
+    screen.fillRect(x - 82, y - 23, 165, 47, gold);
+    screen.fillRect(x - 47, y - 43, 95, 87, gold);
+    screen.fillTriangle(x - 82, y - 23, x - 112, y + 23, x - 82, y + 23, gold);
+    screen.fillTriangle(x + 82, y + 23, x + 112, y - 23, x + 82, y - 23, gold);
 }
 
 constexpr int profileMenuX = 16;
@@ -645,7 +657,11 @@ void pollTouch() {
     switch ((static_cast<int>(x) - 3) / 63) {
         case 0: volume = max(0, volume - 10); preferences.putUChar("volume", volume); break;
         case 1: volume = min(100, volume + 10); preferences.putUChar("volume", volume); break;
-        case 2: mute = !mute; preferences.putBool("mute", mute); break;
+        case 2:
+            mute = !mute;
+            preferences.putBool("mute", mute);
+            screen.fillRect(0, 32, 320, 159, background);
+            break;
         case 3: brightness = max(20, brightness - 25); break;
         case 4: brightness = min(255, brightness + 25); break;
     }
@@ -868,6 +884,8 @@ void loop() {
         if (redraw) drawSettings();
     } else if (profileMenuOpen) {
         if (redraw) drawProfileMenu();
+    } else if (mute) {
+        if (redraw) drawMutedView();
     } else {
         feed.draw(state == LinkState::Monitor, redraw);
     }
