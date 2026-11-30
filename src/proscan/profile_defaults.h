@@ -1,7 +1,7 @@
 #pragma once
 
 // Optional installation defaults. Saved Settings values take precedence.
-#if __has_include("proscan_defaults.local.h")
+#if !defined(PROSCAN_CLASSIC_CYD) && __has_include("proscan_defaults.local.h")
 #include "proscan_defaults.local.h"
 #endif
 

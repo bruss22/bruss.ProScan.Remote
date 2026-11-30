@@ -7,6 +7,25 @@
 #include <algorithm>
 #include <cstring>
 
+#if defined(PROSCAN_CLASSIC_CYD)
+#include <esp_wifi.h>
+
+extern "C" esp_err_t __real_esp_wifi_init(const wifi_init_config_t* config);
+
+extern "C" esp_err_t __wrap_esp_wifi_init(const wifi_init_config_t* config) {
+    // RSOIP's low bit rate can share SRAM with Classic Bluetooth using
+    // fewer Wi-Fi buffers than Arduino's general-purpose defaults.
+    auto tuned = *config;
+    tuned.static_rx_buf_num = 2;
+    tuned.dynamic_rx_buf_num = 8;
+    tuned.dynamic_tx_buf_num = 8;
+    tuned.ampdu_rx_enable = false;
+    tuned.ampdu_tx_enable = false;
+    tuned.rx_ba_win = 2;
+    return __real_esp_wifi_init(&tuned);
+}
+#endif
+
 namespace proscan {
 namespace {
 
@@ -18,12 +37,14 @@ bool joinFailed(wl_status_t status) {
     return status == WL_NO_SSID_AVAIL || status == WL_CONNECT_FAILED;
 }
 
+#if !defined(PROSCAN_CLASSIC_CYD)
 wifi_band_mode_t bandFor(const char* ssid, ProfileSelection selection) {
     if (std::strcmp(ssid, PROSCAN_HOME_5GHZ_SSID) == 0) return WIFI_BAND_MODE_5G_ONLY;
     if (selection == ProfileSelection::Away && std::strcmp(ssid, PROSCAN_AWAY_24GHZ_SSID) == 0)
         return WIFI_BAND_MODE_2G_ONLY;
     return WIFI_BAND_MODE_AUTO;
 }
+#endif
 
 }  // namespace
 
@@ -92,11 +113,16 @@ void Monitor::joinProfile(unsigned profile, std::uint32_t now) {
     profile_ = profile;
     const auto& endpoint = endpoints_[profile_];
     Serial.printf("Trying %s Wi-Fi\n", profile_ == 1 ? "Away" : "Home");
-    // Disconnect can return before an in-progress association has stopped.
-    // Stop the station before changing its band or submitting new credentials.
-    if (!WiFi.STA.end() || !WiFi.STA.begin(false) ||
-        !WiFi.setBandMode(bandFor(endpoint.ssid, selection_)) ||
-        !WiFi.STA.connect(endpoint.ssid, endpoint.password)) {
+#if defined(PROSCAN_CLASSIC_CYD)
+    // Keep the 2.4 GHz driver allocated while sharing memory with Bluetooth.
+    const bool stationReady = WiFi.STA.begin(false);
+    if (stationReady) WiFi.STA.disconnect(false, 1000);
+#else
+    // Stop the association before changing the station's frequency band.
+    const bool stationReady = WiFi.STA.end() && WiFi.STA.begin(false) &&
+        WiFi.setBandMode(bandFor(endpoint.ssid, selection_));
+#endif
+    if (!stationReady || !WiFi.STA.connect(endpoint.ssid, endpoint.password)) {
         Serial.println("Could not start Wi-Fi join; will retry");
     }
     wifiStarted_ = now;

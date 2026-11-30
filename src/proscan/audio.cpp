@@ -1,6 +1,7 @@
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3
 #include "audio.h"
+#include "bluetooth_audio.h"
 
 #include <algorithm>
 #include <cstring>
@@ -9,7 +10,9 @@ namespace proscan {
 namespace {
 
 constexpr unsigned sampleRate = 22050;
+#if !defined(PROSCAN_CLASSIC_CYD)
 constexpr gpio_num_t speakerOutput = GPIO_NUM_26;
+#endif
 constexpr std::size_t prebuffer = 206;
 
 bool isStreamHeader(const std::uint8_t* bytes) {
@@ -22,6 +25,19 @@ bool isStreamHeader(const std::uint8_t* bytes) {
 }  // namespace
 
 bool Speaker::begin() {
+#if defined(PROSCAN_CLASSIC_CYD)
+    dac_continuous_config_t config{};
+    config.chan_mask = DAC_CHANNEL_MASK_CH1; // GPIO26, the CYD speaker amplifier input
+    config.desc_num = 4;
+    config.buf_size = 512;
+    config.freq_hz = sampleRate;
+    if (dac_continuous_new_channels(&config, &channel_) != ESP_OK) return false;
+    if (dac_continuous_enable(channel_) != ESP_OK) {
+        dac_continuous_del_channels(channel_);
+        channel_ = nullptr;
+        return false;
+    }
+#else
     i2s_chan_config_t channelConfig = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     channelConfig.dma_desc_num = 4;
     channelConfig.dma_frame_num = 256;
@@ -42,11 +58,15 @@ bool Speaker::begin() {
         channel_ = nullptr;
         return false;
     }
+#endif
     reset();
     return true;
 }
 
 void Speaker::reset() {
+#if defined(PROSCAN_CLASSIC_CYD)
+    bluetoothAudio::clear();
+#endif
     used_ = 0;
     sent_ = 0;
     bytesReady_ = 0;
@@ -57,7 +77,7 @@ void Speaker::reset() {
 }
 
 void Speaker::append(AudioChunk chunk) {
-    if (!channel_) return;
+    if (!ready()) return;
     if ((haveCounter_ && chunk.counter != counter_ + 1) ||
         chunk.mp3.size() > compressed_.size() - used_) reset();
     if (chunk.mp3.size() > compressed_.size()) return;
@@ -68,13 +88,26 @@ void Speaker::append(AudioChunk chunk) {
 }
 
 void Speaker::poll(unsigned volume, bool muted) {
-    if (!channel_) return;
+    if (!ready()) return;
+#if defined(PROSCAN_CLASSIC_CYD)
+    const bool viaBluetooth = bluetoothAudio::connected();
+    if (muted) bluetoothAudio::clear();
+    if (viaBluetooth || !channel_) sent_ = bytesReady_;
+#endif
     if (sent_ < bytesReady_) {
+#if defined(PROSCAN_CLASSIC_CYD)
+        auto* pcm = dacSamples_.data();
+        if (muted) std::memset(pcm + sent_, 128, bytesReady_ - sent_);
+        std::size_t written = 0;
+        dac_continuous_write(channel_, pcm + sent_, bytesReady_ - sent_, &written, 0);
+        samplesSubmitted_ += written;
+#else
         auto* pcm = reinterpret_cast<std::uint8_t*>(pcm_.data());
         if (muted) std::memset(pcm + sent_, 0, bytesReady_ - sent_);
         std::size_t written = 0;
         i2s_channel_write(channel_, pcm + sent_, bytesReady_ - sent_, &written, 0);
         samplesSubmitted_ += written / sizeof(pcm_[0]);
+#endif
         sent_ += written;
         if (sent_ < bytesReady_) return;
     }
@@ -98,9 +131,23 @@ void Speaker::poll(unsigned volume, bool muted) {
     if (samples <= 0 || info.channels != 1 || info.hz != sampleRate) return;
 
     const int gain = muted ? 0 : std::min(volume, 100u);
-    for (int i = 0; i < samples; ++i) pcm_[i] = static_cast<int>(pcm_[i]) * gain / 100;
     sent_ = 0;
+#if defined(PROSCAN_CLASSIC_CYD)
+    if (viaBluetooth) {
+        for (int i = 0; i < samples; ++i) pcm_[i] = static_cast<int>(pcm_[i]) * gain / 100;
+        if (!muted) samplesSubmitted_ += bluetoothAudio::append(pcm_.data(), samples);
+        bytesReady_ = 0;
+        return;
+    }
+    for (int i = 0; i < samples; ++i) {
+        const int sample = static_cast<int>(pcm_[i]) * gain / 100;
+        dacSamples_[i] = (sample + 32768) / 256;
+    }
+    bytesReady_ = samples;
+#else
+    for (int i = 0; i < samples; ++i) pcm_[i] = static_cast<int>(pcm_[i]) * gain / 100;
     bytesReady_ = samples * sizeof(pcm_[0]);
+#endif
 }
 
 }  // namespace proscan

@@ -17,7 +17,8 @@
 #include <array>
 #include <cstring>
 
-#if __has_include("proscan_vpn_secret.local.h")
+#if !defined(PROSCAN_CLASSIC_CYD) && __has_include("proscan_vpn_secret.local.h")
+#define PROSCAN_HAS_LOCAL_VPN_KEY 1
 #include "proscan_vpn_secret.local.h"
 #endif
 
@@ -289,7 +290,7 @@ void configureVpnKeyPad(const uint8_t* pad) {
 }
 
 bool vpnKeyConfigured() {
-#if __has_include("proscan_vpn_secret.local.h")
+#if defined(PROSCAN_HAS_LOCAL_VPN_KEY)
     return true;
 #else
     return haveConfiguredPad;
@@ -313,7 +314,7 @@ void startVpnAuthProbe(const char* secret) {
 }
 
 void pollVpnProbe(bool away) {
-#if __has_include("proscan_vpn_secret.local.h")
+#if defined(PROSCAN_HAS_LOCAL_VPN_KEY)
     if (!haveConfiguredPad) {
         static_assert(sizeof(localVpnPskPad) == configuredPad.size());
         std::memcpy(configuredPad.data(), localVpnPskPad, configuredPad.size());

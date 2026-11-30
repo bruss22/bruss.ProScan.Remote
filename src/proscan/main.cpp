@@ -1,6 +1,12 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <TFT_eSPI.h>
+#if defined(PROSCAN_CLASSIC_CYD)
+#include <SPI.h>
+#include <esp_attr.h>
+#include <esp_system.h>
+#include <XPT2046_Touchscreen.h>
+#endif
 #include <mbedtls/platform_util.h>
 
 #include "audio.h"
@@ -14,14 +20,19 @@
 #endif
 
 // minimp3 keeps its MPEG scratch buffers on the caller's stack.
+#if defined(PROSCAN_CLASSIC_CYD)
+SET_LOOP_TASK_STACK_SIZE(22528)
+#else
 SET_LOOP_TASK_STACK_SIZE(32768)
+#endif
 
 namespace {
 
 using namespace proscan;
 
-constexpr uint8_t rotation = 1;
+uint8_t rotation = 1;
 constexpr int displayModeRowY = 95;
+constexpr int displayRotationRowY = 159;
 constexpr int departmentY = 54;
 constexpr int scannerBandHeight = 64;
 constexpr int frequencyY = departmentY + 2 * scannerBandHeight;
@@ -33,8 +44,8 @@ constexpr int controlHeight = 31;
 constexpr int controlsPerRow = 4;
 constexpr int displayMenuX = 8;
 constexpr int displayMenuY = 89;
-constexpr int displayOptionWidth = 76;
-constexpr int displayOptionCount = 4;
+constexpr int displayOptionWidth = 60;
+constexpr int displayOptionCount = 5;
 constexpr int displayOptionHeight = 54;
 constexpr uint16_t background = TFT_BLACK;
 constexpr uint16_t receive = 0xFA89;    // Red
@@ -50,6 +61,17 @@ constexpr Palette dayPalette{TFT_WHITE, TFT_YELLOW, 0x9CF3};
 const Palette* palette = &nightPalette;
 
 TFT_eSPI screen;
+#if defined(PROSCAN_CLASSIC_CYD)
+constexpr int touchChipSelect = 33;
+SPIClass touchBus(HSPI);
+XPT2046_Touchscreen touch(touchChipSelect, 36);
+bool bluetoothEnabled = true;
+bool bluetoothRecovered = false;
+RTC_NOINIT_ATTR uint32_t bluetoothBootMarker;
+constexpr uint32_t bluetoothMarker = 0x42544132;
+char bluetoothReceiver[65]{};
+constexpr int audioSettingsRowY = 127;
+#endif
 Preferences preferences;
 TouchFit::Fit touchFit{};
 Endpoint profiles[2];
@@ -65,8 +87,8 @@ bool profileMenuOpen = false;
 bool displayMenuOpen = false;
 bool mutedSaverVisible = false;
 uint32_t mutedWakeUntil = 0;
-enum class SettingsPage { Closed, Root, Network, Home, Away, Editor, Proposals };
-enum class EditField { Ssid, WifiPassword, Server, Gateway, VpnKey };
+enum class SettingsPage { Closed, Root, Network, Home, Away, Audio, Editor, Proposals };
+enum class EditField { Ssid, WifiPassword, Server, Gateway, VpnKey, BluetoothReceiver };
 SettingsPage settingsPage = SettingsPage::Closed;
 #if defined(PROSCAN_VPN_PROBE)
 bool awayVpnEnabled = true;
@@ -250,11 +272,18 @@ DisplayFeed feed;
 Monitor monitor(feed);
 
 bool readTouch(int16_t& x, int16_t& y) {
+#if defined(PROSCAN_CLASSIC_CYD)
+    const TS_Point point = touch.getPoint();
+    if (point.z < 350) return false;
+    x = point.x;
+    y = point.y;
+#else
     if (screen.getTouchRawZ() < 350) return false;
     uint16_t rawX, rawY;
     screen.getTouchRaw(&rawX, &rawY);
     x = rawX;
     y = rawY;
+#endif
     return true;
 }
 
@@ -310,9 +339,12 @@ void drawControls(LinkState state) {
     screen.drawCentreString(monitor.profile() == 0 ? "Home" : "Away", 291, 8, 2);
     screen.fillRect(0, levelsY, 320, controlsY - levelsY, background);
     screen.setTextColor(palette->accent, background);
-    char levels[48];
+    char levels[64];
     snprintf(levels, sizeof(levels), "Volume %u%%   Brightness %u%%", mute ? 0u : volume,
              static_cast<unsigned>(brightness) * 100 / 255);
+#if defined(PROSCAN_CLASSIC_CYD)
+    if (bluetoothEnabled) strlcat(levels, bluetoothAudio::connected() ? "   BT Connected" : "   BT Seeking", sizeof(levels));
+#endif
     screen.drawString(levels, 12, levelsY, 1);
     const char* labels[] = {"VOL -", mute ? "UNMUTE" : "MUTE", "VOL +", "Display"};
     for (int i = 0; i < controlsPerRow; ++i) {
@@ -326,7 +358,7 @@ void drawControls(LinkState state) {
 
 void drawDisplayMenu() {
     screen.fillRect(0, 32, 320, levelsY - 32, background);
-    constexpr const char* labels[] = {"Day", "Night", "Dim", "Bright"};
+    constexpr const char* labels[] = {"Day", "Night", "Dim", "Bright", "Flip 180"};
     for (int i = 0; i < displayOptionCount; ++i) {
         const int left = displayMenuX + i * displayOptionWidth + 3;
         const int top = displayMenuY + 3;
@@ -334,7 +366,7 @@ void drawDisplayMenu() {
         const uint16_t fill = selected ? palette->secondary : palette->accent;
         screen.fillRoundRect(left, top, displayOptionWidth - 6, displayOptionHeight - 6, 5, fill);
         screen.setTextColor(background, fill);
-        screen.drawCentreString(labels[i], left + (displayOptionWidth - 6) / 2, top + 11, 4);
+        screen.drawCentreString(labels[i], left + (displayOptionWidth - 6) / 2, top + 16, 2);
     }
 }
 
@@ -435,6 +467,18 @@ void setDisplayMode(bool dayMode) {
     }
 }
 
+void flipDisplay() {
+    const bool flipped = rotation == 1;
+    if (preferences.putBool("display_flip", flipped) != 1) {
+        Serial.println("Display rotation could not be saved");
+        return;
+    }
+    rotation = flipped ? 3 : 1;
+    screen.setRotation(rotation);
+    screen.fillScreen(background);
+    controlsDirty = true;
+}
+
 void showSettings(SettingsPage page) {
     settingsPage = page;
     screen.fillRect(0, 32, 320, 208, background);
@@ -460,7 +504,7 @@ constexpr const char* keyboardRows[2][4] = {
     {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm."},
     {"!@#$%^&*()", "_+=[]{}\\|/", "~`<>?,:;'\"", "- ."}
 };
-constexpr const char* editorTitles[]{"Wi-Fi name", "Wi-Fi password", "ProScan server", "VPN gateway", "VPN shared key"};
+constexpr const char* editorTitles[]{"Wi-Fi name", "Wi-Fi password", "ProScan server", "VPN gateway", "VPN shared key", "Bluetooth receiver"};
 
 bool isSecretField() {
     return editField == EditField::WifiPassword || editField == EditField::VpnKey;
@@ -500,7 +544,52 @@ bool saveProfile(unsigned index, const Endpoint& profile) {
     return true;
 }
 
+#if defined(PROSCAN_VPN_PROBE)
+const char* saveVpnSetting(EditField field, const char* value, size_t length) {
+    if (field == EditField::Gateway) {
+        if (!validHost({value, length})) return "Enter a valid hostname or IPv4 address";
+        if (!preferences.putString("vpn_host", value)) return "Could not save gateway";
+        strlcpy(vpnGateway, value, sizeof(vpnGateway));
+        configureVpnGateway(vpnGateway);
+    } else {
+        if (!length || length > 256) return "Shared key needs 1-256 characters";
+        IkeAuthProbe key;
+        const bool saved = key.setSecret({reinterpret_cast<const uint8_t*>(value), length}) &&
+            preferences.putBytes("vpn_key_pad", key.pskPad, sizeof(key.pskPad)) == sizeof(key.pskPad);
+        if (saved) configureVpnKeyPad(key.pskPad);
+        key.clear();
+        if (!saved) return "Could not save shared key";
+    }
+    if (monitor.profile() == 1) monitor.reconnect();
+    controlsDirty = true;
+    return nullptr;
+}
+#endif
+
+#if defined(PROSCAN_CLASSIC_CYD)
+const char* saveBluetoothReceiver(const char* name) {
+    if (strlen(name) >= sizeof(bluetoothReceiver)) return "Name exceeds 64 bytes";
+    if (!preferences.putString("bt_receiver", name) && name[0]) return "Could not save receiver";
+    if (!name[0] && preferences.isKey("bt_receiver") && !preferences.remove("bt_receiver"))
+        return "Could not clear receiver";
+    if (preferences.putBool("bt_find_new", true) != 1) return "Could not reset receiver selection";
+    return nullptr;
+}
+
+void restartAudio() {
+    Serial.flush();
+    ESP.restart();
+}
+#endif
+
 const char* saveEditor() {
+#if defined(PROSCAN_CLASSIC_CYD)
+    if (editField == EditField::BluetoothReceiver) {
+        if (const char* error = saveBluetoothReceiver(editorValue)) return error;
+        restartAudio();
+        return nullptr;
+    }
+#endif
     const unsigned index = editorParent == SettingsPage::Away ? 1 : 0;
     if (editField == EditField::Ssid || editField == EditField::WifiPassword || editField == EditField::Server) {
         Endpoint updated = profiles[index];
@@ -519,22 +608,7 @@ const char* saveEditor() {
         return saved ? nullptr : "Could not save profile";
     }
 #if defined(PROSCAN_VPN_PROBE)
-    if (editField == EditField::Gateway) {
-        if (!validHost({editorValue, editorLength})) return "Enter a valid hostname or IPv4 address";
-        if (!preferences.putString("vpn_host", editorValue)) return "Could not save gateway";
-        strlcpy(vpnGateway, editorValue, sizeof(vpnGateway));
-        configureVpnGateway(vpnGateway);
-    } else {
-        if (!editorLength || editorLength > 256) return "Shared key needs 1-256 characters";
-        IkeAuthProbe key;
-        const bool saved = key.setSecret({reinterpret_cast<const uint8_t*>(editorValue), editorLength}) &&
-            preferences.putBytes("vpn_key_pad", key.pskPad, sizeof(key.pskPad)) == sizeof(key.pskPad);
-        if (saved) configureVpnKeyPad(key.pskPad);
-        key.clear();
-        if (!saved) return "Could not save shared key";
-    }
-    if (monitor.profile() == 1) monitor.reconnect();
-    return nullptr;
+    return saveVpnSetting(editField, editorValue, editorLength);
 #else
     return "VPN unavailable";
 #endif
@@ -543,6 +617,7 @@ const char* saveEditor() {
 void drawSettings() {
     screen.fillRect(0, 32, 320, 208, background);
     const char* title = settingsPage == SettingsPage::Root ? "Settings" :
+        settingsPage == SettingsPage::Audio ? "Audio" :
         settingsPage == SettingsPage::Network ? "Network" : settingsPage == SettingsPage::Home ? "Home network" :
         settingsPage == SettingsPage::Away ? "Away network" : settingsPage == SettingsPage::Proposals ? "VPN proposals" :
         editorTitles[static_cast<unsigned>(editField)];
@@ -554,6 +629,18 @@ void drawSettings() {
         settingsRow(63, "Network", "", true);
         settingsRow(displayModeRowY, "Display mode",
                     palette == &dayPalette ? "Day (tap to switch)" : "Night (tap to switch)");
+        settingsRow(displayRotationRowY, "Display rotation", rotation == 3 ? "180 degrees" : "0 degrees");
+#if defined(PROSCAN_CLASSIC_CYD)
+        settingsRow(audioSettingsRowY, "Audio", "", true);
+    } else if (settingsPage == SettingsPage::Audio) {
+        settingsRow(63, "Output", bluetoothEnabled ? "Bluetooth" : "Speaker");
+        settingsRow(95, "Bluetooth receiver", bluetoothReceiver[0] ? bluetoothReceiver : "Chevrolet auto", true);
+        settingsRow(127, "Bluetooth status", bluetoothRecovered ? "Paused after reset" : !bluetoothEnabled ? "Off" :
+                    bluetoothAudio::connected() ? "Connected" : "Seeking receiver");
+        screen.setTextColor(palette->secondary, background);
+        screen.drawString("Put the truck radio in pairing mode.", 13, 165, 2);
+        screen.drawString("Saving audio options restarts the board.", 13, 185, 2);
+#endif
     } else if (settingsPage == SettingsPage::Network) {
         settingsRow(63, "Home", profiles[0].ssid, true);
         settingsRow(95, "Away", profiles[1].ssid, true);
@@ -625,7 +712,7 @@ void drawSettings() {
 void handleSettingsTouch(float x, float y) {
     if ((x < 70 && y >= 0 && y < 32) || (x < 76 && y >= 32 && y < 58)) {
         const auto previous = settingsPage == SettingsPage::Root ? SettingsPage::Closed :
-            settingsPage == SettingsPage::Network ? SettingsPage::Root :
+            (settingsPage == SettingsPage::Network || settingsPage == SettingsPage::Audio) ? SettingsPage::Root :
             settingsPage == SettingsPage::Editor ? editorParent :
             settingsPage == SettingsPage::Proposals ? SettingsPage::Away : SettingsPage::Network;
         clearEditor();
@@ -675,9 +762,22 @@ void handleSettingsTouch(float x, float y) {
             showSettings(SettingsPage::Network);
         } else if (x >= 12 && x < 308 && y >= displayModeRowY && y < displayModeRowY + 29) {
             setDisplayMode(palette == &nightPalette);
+        } else if (x >= 12 && x < 308 && y >= displayRotationRowY && y < displayRotationRowY + 29) {
+            flipDisplay();
+#if defined(PROSCAN_CLASSIC_CYD)
+        } else if (y >= audioSettingsRowY && y < audioSettingsRowY + 29) {
+            showSettings(SettingsPage::Audio);
+#endif
         }
         return;
     }
+#if defined(PROSCAN_CLASSIC_CYD)
+    if (settingsPage == SettingsPage::Audio) {
+        if (y >= 63 && y < 92 && preferences.putBool("bt_audio", !bluetoothEnabled) == 1) restartAudio();
+        if (y >= 95 && y < 124) beginEdit(EditField::BluetoothReceiver, bluetoothReceiver);
+        return;
+    }
+#endif
     if (settingsPage == SettingsPage::Network) {
         if (y >= 63 && y < 124) showSettings(y < 95 ? SettingsPage::Home : SettingsPage::Away);
         return;
@@ -755,6 +855,8 @@ void pollTouch() {
             const int option = (static_cast<int>(x) - displayMenuX) / displayOptionWidth;
             if (option < 2) {
                 setDisplayMode(option == 0);
+            } else if (option == 4) {
+                flipDisplay();
             } else {
                 const int step = option == 2 ? -25 : 25;
                 brightness = constrain(brightness + step, 20, 255);
@@ -814,7 +916,47 @@ bool setServer(const char* server, Endpoint& endpoint) {
 }
 
 void command(char* line) {
+#if defined(PROSCAN_CLASSIC_CYD)
+    if (strcmp(line, "bt on") == 0 || strcmp(line, "bt off") == 0) {
+        const bool enabled = strcmp(line, "bt on") == 0;
+        if (preferences.putBool("bt_audio", enabled) != 1) {
+            Serial.println("Could not save Bluetooth mode");
+            return;
+        }
+        Serial.println("Audio output saved; restarting");
+        restartAudio();
+        return;
+    }
+    if (strncmp(line, "bt-device ", 10) == 0) {
+        if (const char* error = saveBluetoothReceiver(line + 10)) {
+            Serial.println(error);
+            return;
+        }
+        Serial.println("Bluetooth receiver saved; restarting");
+        restartAudio();
+        return;
+    }
+    if (strcmp(line, "resources") == 0) {
+        Serial.printf("Resources heap=%lu largest=%lu loop_stack=%lu\n",
+                      static_cast<unsigned long>(ESP.getFreeHeap()),
+                      static_cast<unsigned long>(ESP.getMaxAllocHeap()),
+                      static_cast<unsigned long>(uxTaskGetStackHighWaterMark(nullptr)));
+        return;
+    }
+    if (strcmp(line, "bt-status") == 0) {
+        Serial.println(bluetoothRecovered ? "Bluetooth paused after reset" : !bluetoothEnabled ? "Bluetooth off" :
+            bluetoothAudio::connected() ? "Bluetooth connected" : "Bluetooth seeking receiver");
+        return;
+    }
+#endif
 #if defined(PROSCAN_VPN_PROBE)
+    if (strncmp(line, "vpn-gateway ", 12) == 0 || strncmp(line, "vpn-key ", 8) == 0) {
+        const bool gateway = line[4] == 'g';
+        const char* value = line + (gateway ? 12 : 8);
+        const char* error = saveVpnSetting(gateway ? EditField::Gateway : EditField::VpnKey, value, strlen(value));
+        Serial.println(error ? error : "VPN setting saved");
+        return;
+    }
     if (strcmp(line, "vpn-probe") == 0) {
         proscan::startVpnProbe();
         return;
@@ -874,6 +1016,9 @@ void command(char* line) {
         Serial.println("Reconnecting to ProScan");
         return;
     } else {
+#if defined(PROSCAN_VPN_PROBE)
+        Serial.println("VPN settings: vpn-gateway HOST, vpn-key KEY");
+#endif
         Serial.println("Commands: use auto|home|away, profile home|away, profiles, ssid NAME, password VALUE, server HOST:PORT, save, calibrate, status, reconnect");
         return;
     }
@@ -951,24 +1096,54 @@ void setup() {
     mbedtls_platform_zeroize(savedPad, sizeof(savedPad));
 #endif
     palette = preferences.getBool("day_mode", false) ? &dayPalette : &nightPalette;
+    rotation = preferences.getBool("display_flip", false) ? 3 : 1;
     brightness = preferences.getUChar("brightness", brightness);
     volume = preferences.getUChar("volume", volume);
     mute = preferences.getBool("mute", mute);
+#if defined(PROSCAN_CLASSIC_CYD)
+    touchBus.begin(25, 39, 32, touchChipSelect);
+    touch.begin(touchBus);
+    touch.setRotation(0);
+#else
     pinMode(10, OUTPUT);
     digitalWrite(10, HIGH);
+#endif
     screen.init();
     screen.setRotation(rotation);
     ledcAttach(TFT_BL, 5000, 8);
     ledcWrite(TFT_BL, brightness);
     screen.fillScreen(background);
+#if defined(PROSCAN_CLASSIC_CYD)
+    bluetoothEnabled = preferences.getBool("bt_audio", true);
+    const auto resetReason = esp_reset_reason();
+    bluetoothRecovered = bluetoothEnabled && bluetoothBootMarker == bluetoothMarker &&
+        (resetReason == ESP_RST_PANIC || resetReason == ESP_RST_INT_WDT ||
+         resetReason == ESP_RST_TASK_WDT || resetReason == ESP_RST_WDT);
+    if (bluetoothRecovered) {
+        bluetoothEnabled = false;
+        Serial.println("Bluetooth paused after crash; speaker output restored");
+    }
+    bluetoothBootMarker = bluetoothEnabled ? bluetoothMarker : 0;
+    preferences.getString("bt_receiver").toCharArray(bluetoothReceiver, sizeof(bluetoothReceiver));
+    if (bluetoothEnabled) {
+        const bool findNew = preferences.getBool("bt_find_new", false);
+        bluetoothAudio::begin(bluetoothReceiver, findNew);
+        if (findNew) preferences.remove("bt_find_new");
+        speaker.reset();
+    } else if (!speaker.begin()) {
+        Serial.println("Speaker initialization failed");
+    }
+#else
     if (!speaker.begin()) Serial.println("Speaker initialization failed");
+#endif
     calibrated = TouchCal::loadFit(touchFit);
     if (!calibrated) calibrate();
     WiFi.persistent(false);
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
         Serial.printf("Wi-Fi disconnect reason: %u\n", static_cast<unsigned>(info.wifi_sta_disconnected.reason));
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-    WiFi.mode(WIFI_STA);
+    const bool wifiStarted = WiFi.mode(WIFI_STA);
+    if (!wifiStarted) Serial.println("Wi-Fi initialization failed");
     WiFi.setAutoReconnect(false);
     monitor.configure(profiles[0], profiles[1]);
     monitor.setAwayVpn(awayVpnEnabled);
@@ -989,6 +1164,12 @@ void loop() {
     const unsigned profile = monitor.profile();
     bool redraw = controlsDirty || state != previous || profile != previousProfile;
     previousProfile = profile;
+#if defined(PROSCAN_CLASSIC_CYD)
+    static bool previousBluetooth = false;
+    const bool bluetoothConnected = bluetoothAudio::connected();
+    redraw |= bluetoothConnected != previousBluetooth;
+    previousBluetooth = bluetoothConnected;
+#endif
 #if defined(PROSCAN_VPN_PROBE)
     static bool previouslyVpnReady = false;
     const bool vpnReady = vpnProbeReady();

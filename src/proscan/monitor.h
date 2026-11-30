@@ -44,7 +44,11 @@ private:
     bool wifiJoining_ = false;
     bool awayVpn_ = true;
     bool homeScanPending_ = false;
+#if defined(PROSCAN_CLASSIC_CYD)
+    uint8_t homeChannel_ = 0;
+#else
     uint8_t homeChannel_ = 36;
+#endif
     std::uint32_t nextHomeScan_ = 0;
     WiFiClient socket_;
     FrameParser parser_;
